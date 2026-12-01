@@ -118,31 +118,62 @@ async function acharResultadoClicavel(page, nome, cpf = '') {
     const normalizar = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLocaleUpperCase('pt-BR');
     const alvo = normalizar(nomeAlvo);
     const cpfDigitos = String(cpfAlvo || '').replace(/\D/g, '');
-    if (!alvo) return false;
     const visivel = (el) => {
       const r = el.getBoundingClientRect();
       const s = getComputedStyle(el);
       return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
     };
-    const contemCpf = (el) => cpfDigitos.length === 11 && String(el.innerText || el.textContent || '').replace(/\D/g, '').includes(cpfDigitos);
+    const textoDo = (el) => String(el.innerText || el.textContent || '');
+    const contemCpfCompleto = (el) => cpfDigitos.length === 11 && textoDo(el).replace(/\D/g, '').includes(cpfDigitos);
+    // O EducaDF passou a ocultar parte do CPF na linha de resultados
+    // (por exemplo, ***.778.411-**). Use a parte visível para encontrar o cartão.
+    const trechoCpfVisivel = cpfDigitos.length === 11 ? cpfDigitos.slice(3, 9) : '';
+    const contemCpfVisivel = (el) => trechoCpfVisivel.length === 6 && textoDo(el).replace(/\D/g, '').includes(trechoCpfVisivel);
+
+    // Se a linha tiver um link direto para a ficha, esse é o alvo mais confiável.
+    // A pesquisa já foi feita pelo CPF, portanto não dependemos de o nome estar igual.
+    if (cpfDigitos.length === 11) {
+      const linkFicha = [...document.querySelectorAll('a[href*="ficha-unificada/"], a[href*="localizar-servidor/ficha/"]')]
+        .filter(visivel)
+        .find((el) => {
+          const href = el.getAttribute('href') || '';
+          let recipiente = el;
+          for (let nivel = 0; nivel < 6 && recipiente.parentElement; nivel++) {
+            if (contemCpfCompleto(recipiente) || contemCpfVisivel(recipiente)) break;
+            recipiente = recipiente.parentElement;
+          }
+          const buscaUnica = /1\s+encontrad[oa]s?/i.test(document.body.innerText || '');
+          const cpfNoCartao = contemCpfCompleto(recipiente) || contemCpfVisivel(recipiente);
+          return /ficha-unificada\/|localizar-servidor\/ficha\//i.test(href) &&
+            (cpfNoCartao || (buscaUnica && document.querySelectorAll('a[href*="ficha-unificada/"], a[href*="localizar-servidor/ficha/"]').length === 1));
+        });
+      if (linkFicha) {
+        linkFicha.setAttribute('data-auto-resultado-servidor', 'true');
+        return true;
+      }
+    }
 
     // Com CPF, o nome retornado por outro módulo pode estar abreviado ou diferente.
     // Encontre primeiro o cartão que contém o CPF da busca e use o link/nome desse cartão.
     if (cpfDigitos.length === 11) {
       const portadores = [...document.querySelectorAll('a, button, [role="link"], [role="button"], tr, [role="row"], span, div')]
-        .filter((el) => visivel(el) && contemCpf(el))
-        .sort((a, b) => (a.innerText || a.textContent || '').length - (b.innerText || b.textContent || '').length);
+        .filter((el) => visivel(el) && (contemCpfCompleto(el) || contemCpfVisivel(el)))
+        .sort((a, b) => textoDo(a).length - textoDo(b).length);
       for (const portador of portadores) {
         let cartao = portador;
         for (let nivel = 0; nivel < 7 && cartao.parentElement; nivel++) {
-          const texto = cartao.innerText || cartao.textContent || '';
-          if (contemCpf(cartao) && texto.length > 20 && texto.length < 1200) break;
+          const texto = textoDo(cartao);
+          if ((contemCpfCompleto(cartao) || contemCpfVisivel(cartao)) && texto.length > 20 && texto.length < 1200) break;
           cartao = cartao.parentElement;
         }
         const links = [...cartao.querySelectorAll('a, button, [role="link"], [role="button"]')]
-          .filter((el) => visivel(el) && !contemCpf(el) && /[A-ZÀ-Ü]/i.test(el.innerText || el.textContent || ''));
+          .filter((el) => visivel(el) && !contemCpfCompleto(el) && !contemCpfVisivel(el) && /[A-ZÀ-Ü]/i.test(textoDo(el)));
         const nomeLink = links.sort((a, b) => (a.innerText || a.textContent || '').length - (b.innerText || b.textContent || '').length)[0];
-        const alvoClique = nomeLink || portador;
+        // Em alguns layouts, o nome é um elemento de texto dentro de uma linha clicável.
+        const textoNome = [...cartao.querySelectorAll('span, div, strong')]
+          .filter((el) => visivel(el) && textoDo(el).trim().length > 3 && textoDo(el).trim().length < 100 && /[A-ZÀ-Ü]/i.test(textoDo(el)))
+          .sort((a, b) => textoDo(a).length - textoDo(b).length)[0];
+        const alvoClique = nomeLink || textoNome || portador;
         alvoClique.setAttribute('data-auto-resultado-servidor', 'true');
         return true;
       }
@@ -151,6 +182,7 @@ async function acharResultadoClicavel(page, nome, cpf = '') {
     // Busca por nome (usada quando a rotina procura o titular sem CPF).
     // A lista nova do EducaDF não marca necessariamente o resultado como link/linha.
     // O texto do nome pode estar num span/div dentro do cartão clicável.
+    if (!alvo) return false;
     const candidatos = [...document.querySelectorAll('a, button, [role="link"], [role="button"], tr, [role="row"], span, div')]
       .filter((el) => visivel(el) && normalizar(el.innerText || el.textContent).includes(alvo))
       .sort((a, b) => {
